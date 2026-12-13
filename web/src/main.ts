@@ -14,6 +14,7 @@ function viewKey(s: AppState): string {
     s.route.name,
     s.route.album ?? '',
     s.route.artist ?? '',
+    s.aplayerVersion,
     s.libraryRev,
     s.configRev,
     s.songsRev,
@@ -28,6 +29,7 @@ function viewKey(s: AppState): string {
     s.playlists ? s.playlists.Drives.length : -1,
     s.albums?.Albums.length ?? -1,
     s.albums?.AlbumList.length ?? -1,
+    s.libraryFilling ? 1 : 0,
     s.ready ? 1 : 0,
   ];
   if (s.route.name !== 'settings') {

@@ -1,8 +1,8 @@
 {
   "name": "apui",
-  "description": "Album Player UI (APUI) — web interface for Album Player for Linux 2.19",
+  "description": "Album Player UI (APUI) — web interface for Album Player for Linux 2.19–2.22",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "Apache-2.0",
   "author": "harmonyosnews",
   "homepage": "https://github.com/harmonyosnews/album-player-ui",

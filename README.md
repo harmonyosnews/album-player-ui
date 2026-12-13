@@ -2,11 +2,11 @@
 
 GitHub: <https://github.com/harmonyosnews/album-player-ui>
 
-**APUI 1.0.1 已发布。** 这是一个与 aplayer 同源的静态 SPA，替换 `/opt/aplayer/aplayer.html` 后由 aplayer 在 **7778** 端口提供；不新增服务/端口，不改音频引擎。
+**APUI 1.0.2 已发布。** 这是一个与 aplayer 同源的静态 SPA，替换 `/opt/aplayer/aplayer.html` 后由 aplayer 在 **7778** 端口提供；不新增服务/端口，不改音频引擎。兼容 **aplayer 2.19–2.22**，安装时自动识别并显示实际 aplayer 版本。
 
-- 构建：Vite 7 + TypeScript；JS 82.3 KB（gzip 25.4 KB）、CSS 35.8 KB（gzip 7.5 KB）。
-- 发布包：[release/apui-web-1.0.1.tar.gz](release/apui-web-1.0.1.tar.gz)（49 KB），sha256 `0793ad88ffa9be4fbad304bb4838c84eda523da86266202a0f7f660a0b28d1f6`（`sha256sum -c SHA256SUMS`）。
-- 已验证：`.133`（x86 构建/联调）、`.230`（ARM 冒烟）、`.137`（Gentooplayer 实机 45 张专辑曲库、当前队列、真实 FLAC 44.1/16/2 播放）；1.0.1 另在本地 aplayer 2.19 上回归了 WAV+CUE 分轨、文件浏览载入、电台返回分类和 Scream 桥保存。
+- 构建：Vite 7 + TypeScript；JS 86.7 KB（gzip 26.5 KB）、CSS 35.8 KB（gzip 7.5 KB）。
+- 发布包：[release/apui-web-1.0.2.tar.gz](release/apui-web-1.0.2.tar.gz)（51,593 字节，约 50 KB），sha256 `2df7c1dabd313d120accec9026765faf60e9001b692d7ed22ba02b0b228ac655`（`sha256sum -c SHA256SUMS`）。
+- 已验证：`.136`（x86_64 aplayer 2.22 接口契约）；`.137` 从 aplayer 2.17 升级到 **2.22**，实机 23 张专辑曲库、真实 FLAC 16/44.1 播放、DSF/DFF DoP（24bit/176.4kHz）、2.22 电台图片（GUI 实际加载 300×300）、Ctrl+F5 刷新恢复曲库、GBK/UTF-8 混合标签显示、桌面/移动端 GUI 回归。
 - 验收记录：[docs/06-实施与验收记录.md](docs/06-实施与验收记录.md)。
 
 ---
@@ -73,19 +73,19 @@ cd web
 npm ci
 npm run build
 npm run check
-npm run package                     # 生成 release/apui-web-1.0.1.tar.gz
+npm run package                     # 生成 release/apui-web-1.0.2.tar.gz
 ```
 
 ### 安装（热替换，无需重启 aplayer）
 
 ```bash
-tar -xzf apui-web-1.0.1.tar.gz
-cd apui-web-1.0.1
+tar -xzf apui-web-1.0.2.tar.gz
+cd apui-web-1.0.2
 ./install.sh /opt/aplayer
 # 浏览器打开 http://<player>:7778/
 ```
 
-安装脚本会备份原 `aplayer.html/js/css` 与 `config.dat` 到 `/opt/aplayer-ui-backup-<时间戳>/`，然后原子替换入口。
+安装脚本会备份原 `aplayer.html/js/css` 与 `config.dat` 到 `/opt/aplayer-ui-backup-<时间戳>/`，从原 `aplayer.html` 的 `<title>` 识别 aplayer 版本并写入 `ui/aplayer-version.json`，然后原子替换入口。页脚和关于页显示实际版本（2.19/2.22）；无法识别时显示“未知”。
 
 ### 回滚
 
@@ -97,7 +97,7 @@ cd apui-web-1.0.1
 
 ### 配置媒体库
 
-设置 → 常规 → 音乐根目录，填写 aplayer 可访问的目录（不带首尾 `/`，例如 `opt/aplayer/music` 或 `mnt/samba/Test`）。保存后刷新；UI 在初始化/回到首页时会自动 `GetPlaylists` → `GetPlaylist` 载入该目录，确保首页展示整个曲库。
+设置 → 常规 → 音乐根目录，填写 aplayer 可访问的目录（不带首尾 `/`，例如 `opt/aplayer/music` 或 `mnt/samba/Test`）。保存后刷新；UI 在初始化/回到首页时会自动 `GetPlaylists` → `GetPlaylist` 载入该目录，确保首页展示整个曲库。若 aplayer 未立即按新根目录过滤目录列表，重启 aplayer 服务后再刷新。
 
 ---
 
@@ -131,6 +131,9 @@ cd apui-web-1.0.1
 - `GetImage` 会重复发送 `Content-Type`（JSON + image），浏览器 `<img>` 可用。
 - `SetConfig` 是**整包覆盖**：必须 `GetConfig` → 合并完整可写字段 → POST → 再校验。
 - aplayer 会话后可能回写 `config.dat`；测试/部署前备份。
+- `State.RadioTitle` 可能在 `GetRadio` 返回空对象时仍带当前曲目名；电台图片应以 `State.RadioTitle` 变化触发 `GetPictures`。
+- 2.22 的 `GetAlbums`/`GetSongs` 可能返回**混合编码** JSON：多数 UTF-8，部分旧 WAV 标签是原始 GBK。按 UTF-8 直接解码会丢失信息；APUI 逐字节读取并逐字符串回退 GB18030。
+- 2.22 的 `GetConfig` 仍为 101 字段；可写字段与 2.19 一致。`cue_mode`/`ch_scr` 的类型怪癖未变。
 - 静态白名单：`.html/.js/.css/.json/.png`；`.svg/.woff*/.ttf/.webp/.mjs/.map/.txt` 404。
 - 无 CORS、无鉴权；`OPTIONS` 501；仅同源部署、可信 LAN。
 
@@ -139,7 +142,8 @@ cd apui-web-1.0.1
 ## 重要限制
 
 - 接口来自随包前端 + 实测，不是厂商承诺；aplayer 升级前必须回归。
-- `.137` 已验证真实 FLAC 播放；**DSD、声卡切换、电台/播放列表增删的 GUI 验收尚未完成**。
+- `.137` 已验证 FLAC、DSF/DFF DoP 和电台图片；**SACD ISO/DSD256、声卡切换、电台/播放列表增删的完整 GUI 验收仍未完成**。
+- `.136` 是 Euphony x86_64 aplayer 2.22，但**无声卡**（`Can't open default sound card!`），只用于接口/UI 契约验证。
 - `.133` 是虚拟机（Ensoniq AudioPCI 虚拟声卡），只用于构建/UI 联调，不作为真机/DSD 验收。
 - `.230` 当前声卡不可用；仅做静态资源/UI 冒烟。
 - 仅可信 LAN；无登录；不要把 7778 暴露到公网。
@@ -149,7 +153,7 @@ cd apui-web-1.0.1
 
 ## 后续
 
-1. `.137` DSD/声卡/电台增删/播放列表增删验收。
+1. `.137` SACD ISO/DSD256、声卡切换、电台/播放列表增删验收。
 2. Firefox/Safari、iOS/Android 真机验证。
 3. 配置导入/导出 GUI 验收。
 4. 根据实际音乐目录更新 `.133` 测试库。
@@ -161,6 +165,7 @@ cd apui-web-1.0.1
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| 1.0.2 | 2026-12-13 | 适配 aplayer 2.19–2.22：安装时自动识别并显示版本；修复 Ctrl+F5 丢曲库/电台模式恢复；电台轮询 10s、按 `State.RadioTitle` 变化取图；修复 GBK/UTF-8 混合标签乱码；`catdate` 延迟刷新；`.137` 升级 2.22 并完成 FLAC/DSD DoP/电台图片/GUI 回归 |
 | 1.0.1 | 2026-11-05 | 修复 WAV+CUE 分轨、文件浏览载入错目录、电台“返回分类”、Scream 桥勾选不保存；目录载入按 `State.Scanning` 等待扫描 |
 | 1.0.0 | 2026-10-29 | 里程碑：统一设置/队列/英雄页/移动端；封面切换刷新；发布 1.0.0 使用手册与截图 |
 | 0.2.21 | 2026-10-29 | 移动端专辑网格 3 列；底栏“设置”改为“文件”；三机部署 |

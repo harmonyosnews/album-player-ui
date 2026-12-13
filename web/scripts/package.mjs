@@ -22,7 +22,7 @@ cpSync('PACKAGE-README.md', join(stage, 'README.md'));
 for (const f of ['LICENSE', 'NOTICE', 'USER-AGREEMENT.md', 'DISCLAIMER.md', 'THIRD-PARTY-NOTICES.md']) {
   cpSync(`../${f}`, join(stage, f));
 }
-writeFileSync(join(stage, 'VERSION'), `APUI ${version}\ncompatible: Album Player 2.19\n`);
+writeFileSync(join(stage, 'VERSION'), `APUI ${version}\ncompatible: Album Player 2.19-2.22\n`);
 
 execFileSync('tar', ['-C', stage, '-czf', tarball, '.'], { stdio: 'inherit' });
 const buf = readFileSync(tarball);

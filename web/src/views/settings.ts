@@ -336,6 +336,7 @@ export function renderSettings(view: HTMLElement, s: AppState): void {
     view.append(el('div', { class: 'empty-state' }, [svgIcon('settings', 40), el('h3', { text: '配置载入中…' })]));
     return;
   }
+  if (!config.catdate) void store.ensureCatdate();
   if (!MAIN_TABS.some((t) => t.id === activeTab)) activeTab = 'general';
   if (SUB_TABS[activeTab] && !SUB_TABS[activeTab]!.some((t) => t.id === activeSub)) activeSub = firstSub(activeTab);
 
@@ -379,7 +380,7 @@ export function renderSettings(view: HTMLElement, s: AppState): void {
   if (activeTab === 'status') {
     body.append(renderStatus(config, s), actions(false));
   } else if (activeTab === 'about') {
-    body.append(renderAbout(config), actions(false));
+    body.append(renderAbout(s.aplayerVersion), actions(false));
   } else if (activeTab === 'card') {
     body.append(renderCard(config, controls), actions(true));
   } else {
@@ -447,7 +448,7 @@ function renderRadioCatalog(config: Config): HTMLElement {
           .catch(() => { local.textContent = '—'; });
         return local;
       })(),
-      el('span', { text: ` / 服务器 ${statValue(config, 'catdate')}` }),
+      el('span', { text: String(config.catdate || '').trim() ? ` / 服务器 ${String(config.catdate)}` : '' }),
     ]),
     el('div', { class: 'button-row' }, [
       el('button', { class: 'btn-secondary', type: 'button', onclick: () => {
@@ -529,14 +530,14 @@ function renderCard(config: Config, controls: Map<string, FieldControl>): HTMLEl
   ]);
 }
 
-function renderAbout(config: Config): HTMLElement {
+function renderAbout(aplayerVersion: string): HTMLElement {
   const repo = 'https://github.com/harmonyosnews/album-player-ui';
   return el('div', { class: 'settings-about' }, [
     el('section', { class: 'settings-section' }, [
       el('h3', { text: 'Album Player UI（APUI）' }),
       el('p', { class: 'hint', text: `APUI ${__APUI_VERSION__} · Apache License 2.0 · Copyright 2026 harmonyosnews` }),
       el('p', { class: 'hint', text: '独立 Web 前端，不包含、不修改 Album Player 音频引擎。' }),
-      el('p', { class: 'hint', text: 'aplayer: 2.19 · 官方主页' }),
+      el('p', { class: 'hint', text: `aplayer: ${aplayerVersion || '未知'} · 官方主页` }),
       el('p', {}, [
         el('a', { href: 'https://albumplayer.ru/linux/english.html', target: '_blank', rel: 'noopener', text: 'albumplayer.ru/linux/english.html' }),
       ]),

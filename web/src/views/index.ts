@@ -49,6 +49,11 @@ function albumGrid(list: AlbumVM[], opts: { onOpen?: (album: AlbumVM) => void; o
 function renderHome(view: HTMLElement, s: AppState): void {
   const list = albumList(s);
   const page = el('div', { class: 'page home-page' });
+  if (!list.length && s.libraryFilling) {
+    page.append(emptyState('disc', '正在载入媒体库…', 'aplayer 正在扫描音乐目录，完成后会自动显示；无需手动刷新。'));
+    view.append(page);
+    return;
+  }
   if (!list.length) {
     page.append(emptyState(
       'disc',
@@ -112,7 +117,11 @@ function renderAlbums(view: HTMLElement, s: AppState): void {
     el('button', { class: 'btn-secondary', type: 'button', onclick: () => { store.refreshAlbums(); store.refreshNow(); } }, [svgIcon('refresh', 16), el('span', { text: '刷新' })]),
   ]));
   if (!filtered.length) {
-    page.append(emptyState('disc', q ? '没有匹配结果' : '没有专辑', q ? '试试其他关键词。' : '在设置中配置音乐根目录，或使用文件浏览载入目录。'));
+    page.append(emptyState(
+      'disc',
+      q ? '没有匹配结果' : s.libraryFilling ? '正在载入媒体库…' : '没有专辑',
+      q ? '试试其他关键词。' : s.libraryFilling ? 'aplayer 正在扫描音乐目录，完成后会自动显示。' : '在设置中配置音乐根目录，或使用文件浏览载入目录。',
+    ));
     view.append(page);
     return;
   }

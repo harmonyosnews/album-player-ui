@@ -6,6 +6,7 @@ import { el, iconButton, svgIcon } from './dom';
 
 export interface LayoutRefs {
   view: HTMLElement;
+  version: HTMLElement;
   navLinks: HTMLElement[];
   mobileLinks: HTMLElement[];
   search: HTMLInputElement;
@@ -110,6 +111,10 @@ function navLink(item: { name: string; label: string; icon: string }, mobile = f
 export function renderLayout(app: HTMLElement): LayoutRefs {
   app.innerHTML = '';
   const navLinks: HTMLElement[] = [];
+  const version = el('span', {
+    class: 'version',
+    text: `UI ${__APUI_VERSION__} · aplayer ${store.get().aplayerVersion || '…'}`,
+  });
   const sidebar = el('aside', { class: 'sidebar' }, [
     el('div', { class: 'logo', title: '回到首页', onclick: () => go('home') }, [
       el('div', { class: 'logo-mark' }, [svgIcon('disc', 24)]),
@@ -126,9 +131,7 @@ export function renderLayout(app: HTMLElement): LayoutRefs {
         ...items,
       ]);
     })),
-    el('div', { class: 'sidebar-footer' }, [
-      el('span', { class: 'version', text: `UI ${__APUI_VERSION__} · aplayer 2.19` }),
-    ]),
+    el('div', { class: 'sidebar-footer' }, [version]),
   ]);
 
   const search = el('input', {
@@ -383,6 +386,7 @@ export function renderLayout(app: HTMLElement): LayoutRefs {
 
   return {
     view,
+    version,
     navLinks,
     mobileLinks,
     search,
@@ -627,6 +631,7 @@ function updateQueue(refs: LayoutRefs, s: AppState): void {
 
 export function updateLayout(refs: LayoutRefs, s: AppState): void {
   const route = s.route.name;
+  setText(refs.version, `UI ${__APUI_VERSION__} · aplayer ${s.aplayerVersion || '未知'}`);
   for (const link of [...refs.navLinks, ...refs.mobileLinks]) {
     const target = link.dataset.route || '';
     const active = target === route || (route === 'album' && target === 'albums') || (route === 'artist' && target === 'artists');

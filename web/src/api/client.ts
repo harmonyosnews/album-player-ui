@@ -32,6 +32,53 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/**
+ * aplayer 2.22 can return a JSON document that mixes UTF-8 strings with raw
+ * GBK bytes from legacy WAV tags. response.text() would replace those bytes
+ * with U+FFFD and lose the original text. Decode the body byte-for-byte first,
+ * then repair each JSON string individually.
+ */
+function bytesToLatin1(bytes: Uint8Array): string {
+  let out = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return out;
+}
+
+function repairText(value: string): string {
+  if (!/[^\x00-\x7F]/.test(value)) return value;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) return value;
+  }
+  const bytes = new Uint8Array(value.length);
+  for (let i = 0; i < value.length; i++) bytes[i] = value.charCodeAt(i);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      // Legacy Chinese tags in aplayer are usually GBK; gb18030 is a superset.
+      return new TextDecoder('gb18030', { fatal: true }).decode(bytes);
+    } catch {
+      return value;
+    }
+  }
+}
+
+function repairJson<T>(value: T): T {
+  if (typeof value === 'string') return repairText(value) as T;
+  if (Array.isArray(value)) return value.map((item) => repairJson(item)) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = repairJson(item);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 async function request<T>(
   path: string,
   init: RequestInit,
@@ -52,12 +99,12 @@ async function request<T>(
       } catch {
         throw new ApiError('NETWORK', '无法连接播放器');
       }
-      const text = await res.text();
+      const text = bytesToLatin1(new Uint8Array(await res.arrayBuffer()));
       if (res.status === 404) throw new ApiError('NOT_FOUND', text.slice(0, 300), 404);
       if (!res.ok) throw new ApiError(`HTTP_${res.status}`, text.slice(0, 300), res.status);
       if (parse === 'text') return text as T;
       try {
-        return JSON.parse(text) as T;
+        return repairJson(JSON.parse(text) as T);
       } catch {
         throw new ApiError('BAD_JSON', text.slice(0, 300), res.status);
       }
@@ -102,6 +149,23 @@ export function imageUrl(albumIndex: number, cacheBust: number = IMG_TS): string
 
 export function bumpImageCache(): void {
   IMG_TS = Date.now();
+}
+
+/**
+ * install.sh writes this marker next to the UI assets after detecting the
+ * installed vendor aplayer version from its original aplayer.html <title>.
+ * aplayer exposes no version API, so the marker is generated at install time.
+ */
+export async function getAplayerVersion(): Promise<string> {
+  try {
+    const res = await fetch('/ui/aplayer-version.json', { cache: 'no-store' });
+    if (!res.ok) return '';
+    const data = (await res.json()) as { version?: unknown };
+    const version = typeof data.version === 'string' ? data.version.trim() : '';
+    return /^[0-9A-Za-z._-]{1,24}$/.test(version) && version !== 'unknown' ? version : '';
+  } catch {
+    return '';
+  }
 }
 
 export const api = {

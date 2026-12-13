@@ -1,4 +1,4 @@
-import { api, ApiError, bumpImageCache, postConfig } from '../api/client';
+import { api, ApiError, bumpImageCache, getAplayerVersion, postConfig } from '../api/client';
 import { buildPayload, normalizeConfigValue, normaliseRoot, validatePayload } from '../api/config-fields';
 import { clampInt, cleanDisplayName } from '../api/sanitize';
 import type {
@@ -26,6 +26,7 @@ export interface Toast {
 
 export interface AppState {
   config: Config | null;
+  aplayerVersion: string;
   albums: AlbumsResponse | null;
   songs: Map<number, SongsResponse>;
   songsRev: number;
@@ -56,6 +57,7 @@ export interface AppState {
   libraryRootIndex: number | null;
   activePlaylistIndex: number | null;
   libraryLoading: boolean;
+  libraryFilling: boolean;
   deferredLibraryReload: boolean;
   configRev: number;
   scanRev: number;
@@ -68,6 +70,7 @@ const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve
 class Store {
   private state: AppState = {
     config: null,
+    aplayerVersion: '',
     albums: null,
     songs: new Map(),
     songsRev: 0,
@@ -98,6 +101,7 @@ class Store {
     libraryRootIndex: null,
     activePlaylistIndex: null,
     libraryLoading: false,
+    libraryFilling: false,
     deferredLibraryReload: false,
     configRev: 0,
     scanRev: 0,
@@ -112,6 +116,11 @@ class Store {
   private radioQueue: Promise<void> = Promise.resolve();
   private libraryQueue: Promise<unknown> = Promise.resolve();
   private scanRefreshPending = false;
+  private catdateRefreshing = false;
+  private radioRefreshing = false;
+  private libraryFillUntil = 0;
+  private lastLibraryFillAttempt = 0;
+  private lastCatdateAttempt = 0;
 
   get(): AppState {
     return this.state;
@@ -140,14 +149,36 @@ class Store {
       }
     });
     try {
-      const config = await api.getConfig();
-      this.set({ config, configRev: this.state.configRev + 1 });
-      const player = await api.getState();
+      const [config, aplayerVersion] = await Promise.all([api.getConfig(), getAplayerVersion()]);
+      this.set({ config, aplayerVersion, configRev: this.state.configRev + 1 });
+      let player = await api.getState();
       this.set({ player, radioMode: player.RadioMode });
       let albums = this.state.albums;
-      if (player.RadioMode) {
+      const onRadioRoute = this.state.route.name === 'radio';
+      if (player.RadioMode && onRadioRoute) {
         const radioAlbums = await api.getAlbums();
         this.set({ radioAlbums, radioMode: true });
+      } else if (player.RadioMode) {
+        // Hard refresh while aplayer is still in radio mode: the home/albums
+        // route expects local albums, so restore local mode before rendering.
+        const localAlbums = await api.radioMode();
+        player = await api.getState();
+        this.set({
+          player,
+          radioMode: !!localAlbums.RadioMode,
+          radioAlbums: localAlbums.RadioMode ? localAlbums : null,
+          radioCategory: null,
+          radioSongs: new Map(),
+          radioSongsRev: this.state.radioSongsRev + 1,
+          radioTitle: '',
+          radioPics: [],
+          radioLoading: false,
+        });
+        albums = localAlbums;
+        if (String(config.root_folder || '').trim()) {
+          await this.ensureLibrary(true);
+          albums = this.state.albums || albums;
+        }
       } else {
         if (player.Scanning) await this.waitForScan();
         albums = await api.getAlbums();
@@ -167,8 +198,31 @@ class Store {
       });
       this.startPolling();
       if (this.state.route.name === 'radio') void this.enterRadio();
+      if (!config.catdate) window.setTimeout(() => void this.ensureCatdate(), 1500);
     } catch (e) {
       this.set({ online: false, ready: true, error: this.describeError(e) });
+    }
+  }
+
+  /**
+   * catdate is populated by aplayer after its radio catalog/date is ready.
+   * A GetConfig issued during startup can therefore miss it; retry cheaply
+   * when the settings page needs it, and after entering radio mode.
+   */
+  async ensureCatdate(): Promise<void> {
+    if (this.state.config?.catdate || this.catdateRefreshing) return;
+    if (Date.now() - this.lastCatdateAttempt < 5000) return;
+    this.lastCatdateAttempt = Date.now();
+    this.catdateRefreshing = true;
+    try {
+      const config = await api.getConfig();
+      if (config.catdate || !this.state.config) {
+        this.set({ config, configRev: this.state.configRev + 1 });
+      }
+    } catch {
+      /* keep the current config; a later settings/radio visit retries */
+    } finally {
+      this.catdateRefreshing = false;
     }
   }
 
@@ -222,8 +276,13 @@ class Store {
     // 先读一次 State：GetPlaylist 返回时扫描可能刚开始，state 里还没有 Scanning=true。
     await this.waitForScan();
     let albums = await api.getAlbums();
-    if (!albums.Albums.length && !albums.AlbumList.length) {
-      await sleep(350);
+    // 刷新/退出电台时 aplayer 可能已加载同一目录，GetPlaylist 会短暂清空
+    // 专辑列表，且 SMB 目录重新扫描时不一定及时置 Scanning=true。
+    // 单次 350ms 重试不够；轮询到 20s，避免首页误显示空库。
+    const deadline = Date.now() + 20000;
+    while (!albums.Albums.length && !albums.AlbumList.length && Date.now() < deadline) {
+      await sleep(400);
+      if (this.state.player?.Scanning) await this.waitForScan();
       albums = await api.getAlbums();
     }
     return albums;
@@ -330,7 +389,10 @@ class Store {
       const result = await api.getPlaylist(idx);
       if (result.Result !== 'OK') return false;
       const albums = await this.fetchAlbumsAfterScan();
-      if (!albums.Albums.length && !albums.AlbumList.length) return false;
+      if (!albums.Albums.length && !albums.AlbumList.length) {
+        this.startLibraryFill();
+        return false;
+      }
       this.set({
         albums,
         songs: new Map(),
@@ -339,6 +401,7 @@ class Store {
         libraryRootIndex: idx,
         activePlaylistIndex: idx,
         deferredLibraryReload: false,
+        libraryFilling: false,
       });
       return true;
     } catch (e) {
@@ -346,6 +409,52 @@ class Store {
       return false;
     } finally {
       this.set({ libraryLoading: false });
+    }
+  }
+
+  /**
+   * aplayer 对 SMB/大目录的重新扫描可能持续数十秒，且 Scanning 不一定是 true。
+   * 初始化不能一直阻塞，因此先渲染，再在后台轮询 GetAlbums，出现专辑后自动刷新。
+   */
+  private startLibraryFill(): void {
+    // aplayer 的电台目录/date 初始化或 SMB/大库扫描可能持续数分钟；期间
+    // GetAlbums 为空但 Scanning 仍为 false。给后台补载足够的窗口。
+    this.libraryFillUntil = Date.now() + 300000;
+    this.lastLibraryFillAttempt = 0;
+    if (!this.state.libraryFilling) this.set({ libraryFilling: true });
+  }
+
+  private async fillLibraryIfPending(): Promise<void> {
+    if (!this.libraryFillUntil) return;
+    if (Date.now() > this.libraryFillUntil) {
+      this.libraryFillUntil = 0;
+      if (this.state.libraryFilling) this.set({ libraryFilling: false });
+      return;
+    }
+    if (this.state.radioMode || this.state.libraryLoading) return;
+    if (this.state.player?.Playing || this.state.player?.Paused) return;
+    if (this.state.albums?.Albums.length || this.state.albums?.AlbumList.length) {
+      this.libraryFillUntil = 0;
+      if (this.state.libraryFilling) this.set({ libraryFilling: false });
+      return;
+    }
+    if (Date.now() - this.lastLibraryFillAttempt < 2000) return;
+    this.lastLibraryFillAttempt = Date.now();
+    try {
+      const albums = await api.getAlbums();
+      if (!albums.RadioMode && (albums.Albums.length || albums.AlbumList.length)) {
+        this.libraryFillUntil = 0;
+        this.set({
+          albums,
+          songs: new Map(),
+          songsRev: this.state.songsRev + 1,
+          libraryRev: this.state.libraryRev + 1,
+          online: true,
+          libraryFilling: false,
+        });
+      }
+    } catch {
+      /* keep retrying until the deadline */
     }
   }
 
@@ -363,7 +472,16 @@ class Store {
           albums = this.state.albums || albums;
         }
       }
-      this.set({ albums, songs: new Map(), songsRev: this.state.songsRev + 1, online: true, libraryRev: this.state.libraryRev + 1 });
+      const hasAlbums = !!(albums.Albums.length || albums.AlbumList.length);
+      if (!hasAlbums && String(this.state.config?.root_folder || '').trim()) this.startLibraryFill();
+      this.set({
+        albums,
+        songs: new Map(),
+        songsRev: this.state.songsRev + 1,
+        online: true,
+        libraryRev: this.state.libraryRev + 1,
+        libraryFilling: hasAlbums ? false : this.state.libraryFilling,
+      });
     } catch (e) {
       this.toast(this.describeError(e), 'error');
     }
@@ -400,8 +518,15 @@ class Store {
     const player = await api.getState();
     this.set({ player, online: true, radioMode: player.RadioMode, error: '' });
     if (wasScanning && !player.Scanning) void this.handleScanComplete();
-    if (player.RadioMode && Date.now() - this.lastRadioFetch > 5000) {
-      await this.refreshRadio();
+    // Match the vendor UI: State.RadioTitle is the primary source (GetRadio can
+    // be empty on 2.22), and refresh immediately when the track title changes.
+    // Otherwise poll every 10s; never block the state poll on artwork requests.
+    const stateTitle = (player.RadioTitle || '').trim();
+    const titleChanged = !!stateTitle && stateTitle !== this.state.radioTitle;
+    const sinceRadioFetch = Date.now() - this.lastRadioFetch;
+    // Immediate on a real title change (with a small throttle), otherwise 10s.
+    if (player.RadioMode && player.Playing && ((titleChanged && sinceRadioFetch > 3000) || sinceRadioFetch > 10000)) {
+      void this.refreshRadio();
     }
   }
 
@@ -435,6 +560,10 @@ class Store {
       ) {
         this.set({ deferredLibraryReload: false });
         void this.ensureLibrary(false);
+      }
+      await this.fillLibraryIfPending();
+      if (this.state.route.name === 'settings' && this.state.config && !this.state.config.catdate) {
+        void this.ensureCatdate();
       }
     } catch (e) {
       this.failures = Math.min(this.failures + 1, 3);
@@ -537,23 +666,40 @@ class Store {
   // ---------- radio ----------
 
   async refreshRadio(): Promise<void> {
+    if (this.radioRefreshing) return;
+    this.radioRefreshing = true;
+    // Set the timestamp before the requests so a failure cannot cause a
+    // 1-second retry storm from the state poller.
+    this.lastRadioFetch = Date.now();
     try {
       const radio = await api.getRadio();
-      const pics = await api.getPictures();
-      this.lastRadioFetch = Date.now();
-      const urls = (pics.Pics || [])
-        .map((u) => {
-          try {
-            const url = new URL(u, location.href);
-            return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
-          } catch {
-            return '';
-          }
-        })
-        .filter(Boolean);
-      this.set({ radioTitle: radio.RadioTitle || '', radioPics: urls });
+      // 2.22 may expose the current track only in State.RadioTitle while
+      // GetRadio returns an empty object; use State as the primary source.
+      const title = (this.state.player?.RadioTitle || radio.RadioTitle || '').trim();
+      const titleChanged = title !== this.state.radioTitle;
+      let urls = this.state.radioPics;
+      if (!title) {
+        urls = [];
+      } else if (titleChanged || !urls.length) {
+        // Also retry when the previous lookup returned no images: 2.22 image
+        // search can briefly return an empty list for the same track.
+        const pics = await api.getPictures();
+        urls = (pics.Pics || [])
+          .map((u) => {
+            try {
+              const url = new URL(u, location.href);
+              return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+            } catch {
+              return '';
+            }
+          })
+          .filter(Boolean);
+      }
+      this.set({ radioTitle: title, radioPics: urls });
     } catch {
-      /* radio metadata is best-effort */
+      /* radio metadata is best-effort; retry after the throttle/10s interval */
+    } finally {
+      this.radioRefreshing = false;
     }
   }
 
@@ -590,9 +736,11 @@ class Store {
           radioSongs: new Map(),
           radioSongsRev: this.state.radioSongsRev + 1,
           radioLibraryRev: this.state.radioLibraryRev + 1,
+          libraryFilling: false,
           error: '',
         });
         await this.refreshState();
+        void this.ensureCatdate();
         await this.refreshRadio();
       } catch (e) {
         this.set({ radioLoading: false });
@@ -620,6 +768,9 @@ class Store {
           radioSongs: new Map(),
           radioSongsRev: this.state.radioSongsRev + 1,
           radioLoading: false,
+          radioTitle: '',
+          radioPics: [],
+          libraryFilling: false,
           ...(hasLocal ? {
             albums,
             songs: new Map(),
